@@ -1,0 +1,224 @@
+CLASS zcl_is_clientes_inativos_qry DEFINITION
+  PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    INTERFACES if_rap_query_provider.
+ENDCLASS.
+
+
+
+CLASS ZCL_IS_CLIENTES_INATIVOS_QRY IMPLEMENTATION.
+
+
+  METHOD if_rap_query_provider~select.
+
+    DATA lt_result TYPE STANDARD TABLE OF zi_is_clientes_inativos.
+
+    " Extrair filtros
+    DATA(lt_filters) = io_request->get_filter( )->get_as_ranges( ).
+
+    DATA lr_vkorg    TYPE RANGE OF vkorg.
+    DATA lr_vtweg    TYPE RANGE OF vtweg.
+    DATA lr_spart    TYPE RANGE OF spart.
+    DATA lr_inactdt  TYPE RANGE OF dats.
+    DATA lr_customer TYPE RANGE OF kunnr.
+
+    LOOP AT lt_filters INTO DATA(ls_f).
+      CASE ls_f-name.
+        WHEN 'SALESORGANIZATION'.   lr_vkorg    = CORRESPONDING #( ls_f-range ).
+        WHEN 'DISTRIBUTIONCHANNEL'. lr_vtweg    = CORRESPONDING #( ls_f-range ).
+        WHEN 'DIVISION'.            lr_spart    = CORRESPONDING #( ls_f-range ).
+        WHEN 'INACTIVITYDATE'.      lr_inactdt  = CORRESPONDING #( ls_f-range ).
+        WHEN 'CUSTOMER'.            lr_customer = CORRESPONDING #( ls_f-range ).
+      ENDCASE.
+    ENDLOOP.
+
+    DATA(lv_is_single_read) = xsdbool(
+      lr_customer IS NOT INITIAL AND
+      lr_vkorg    IS NOT INITIAL AND
+      lr_vtweg    IS NOT INITIAL AND
+      lr_spart    IS NOT INITIAL AND
+      lr_inactdt  IS INITIAL
+    ).
+
+    " Single read (object page)
+    IF lv_is_single_read = abap_true.
+
+      SELECT SINGLE
+             csa~Customer,
+             csa~SalesOrganization,
+             csa~DistributionChannel,
+             csa~Division,
+             cust~BPCustomerFullName
+        FROM I_CustomerSalesArea AS csa
+        LEFT OUTER JOIN I_Customer AS cust
+          ON cust~Customer = csa~Customer
+        WHERE csa~Customer            IN @lr_customer
+          AND csa~SalesOrganization   IN @lr_vkorg
+          AND csa~DistributionChannel IN @lr_vtweg
+          AND csa~Division            IN @lr_spart
+        INTO @DATA(ls_single).
+
+      IF sy-subrc = 0.
+        " Buscar empresa do gestor
+        DATA(lv_user) = cl_abap_context_info=>get_user_technical_name( ).
+        SELECT SINGLE empresa
+          FROM ztbis_cad_gest
+          WHERE cod_gestor = @lv_user
+          INTO @DATA(lv_empresa_sr).
+
+        APPEND VALUE #(
+          Customer            = ls_single-Customer
+          SalesOrganization   = ls_single-SalesOrganization
+          DistributionChannel = ls_single-DistributionChannel
+          Division            = ls_single-Division
+          CustomerName        = ls_single-BPCustomerFullName
+          Empresa             = lv_empresa_sr
+        ) TO lt_result.
+      ENDIF.
+    ENDIF.
+    " Só processar se filtros obrigatórios preenchidos
+    IF lr_vkorg IS NOT INITIAL AND lr_inactdt IS NOT INITIAL.
+
+      " Validar se é Gestor
+      lv_user = cl_abap_context_info=>get_user_technical_name( ).
+
+      SELECT SINGLE @abap_true
+        FROM ztbis_cad_gest
+        WHERE cod_gestor = @lv_user
+        INTO @DATA(lv_is_gestor).
+
+      IF lv_is_gestor = abap_true.
+
+        " Clientes sem bloqueio
+        SELECT DISTINCT
+               Customer,
+               SalesOrganization,
+               DistributionChannel,
+               Division
+          FROM I_CustomerSalesArea
+          WHERE SalesOrganization            IN @lr_vkorg
+            AND DistributionChannel          IN @lr_vtweg
+            AND Division                     IN @lr_spart
+            AND Customer                     IN @lr_customer
+            AND OrderIsBlockedForCustomer     = ''
+            AND DeliveryIsBlockedForCustomer  = ''
+            AND BillingIsBlockedForCustomer   = ''
+            AND SalesBlockForCustomer         = ''
+            AND DeletionIndicator             = ''
+          INTO TABLE @DATA(lt_select1).
+
+        IF lt_select1 IS NOT INITIAL.
+
+          " Clientes COM fatura no período
+          DATA lv_inact_date TYPE dats.
+          lv_inact_date = VALUE #( lr_inactdt[ 1 ]-low OPTIONAL ).
+
+          IF lv_inact_date IS NOT INITIAL.
+            SELECT DISTINCT
+                   SoldToParty,
+                   SalesOrganization,
+                   DistributionChannel,
+                   Division
+              FROM I_BillingDocument
+              FOR ALL ENTRIES IN @lt_select1
+              WHERE SoldToParty              = @lt_select1-Customer
+                AND SDDocumentCategory       = 'M'
+                AND CancelledBillingDocument = ''
+                AND CreationDate             >= @lv_inact_date
+              INTO TABLE @DATA(lt_select2).
+          ENDIF.
+
+          " Remover clientes COM fatura (sobram inativos)
+          IF lt_select2 IS NOT INITIAL.
+            LOOP AT lt_select1 ASSIGNING FIELD-SYMBOL(<ls_s1>).
+              READ TABLE lt_select2
+                WITH KEY SoldToParty         = <ls_s1>-Customer
+                         SalesOrganization   = <ls_s1>-SalesOrganization
+                         DistributionChannel = <ls_s1>-DistributionChannel
+                         Division            = <ls_s1>-Division
+                TRANSPORTING NO FIELDS.
+              IF sy-subrc = 0.
+                DELETE lt_select1.
+              ENDIF.
+            ENDLOOP.
+          ENDIF.
+
+          IF lt_select1 IS NOT INITIAL.
+
+            " Nomes dos clientes
+            SELECT Customer, BPCustomerFullName
+              FROM I_Customer
+              FOR ALL ENTRIES IN @lt_select1
+              WHERE Customer = @lt_select1-Customer
+              INTO TABLE @DATA(lt_select3).
+
+            " Empresa do Gestor
+            SELECT SINGLE empresa
+              FROM ztbis_cad_gest
+              WHERE cod_gestor = @lv_user
+              INTO @DATA(lv_empresa).
+
+            " Montar resultado
+            LOOP AT lt_select1 INTO DATA(ls_s1).
+              APPEND VALUE #(
+                Customer            = ls_s1-Customer
+                SalesOrganization   = ls_s1-SalesOrganization
+                DistributionChannel = ls_s1-DistributionChannel
+                Division            = ls_s1-Division
+                CustomerName        = VALUE #( lt_select3[
+                                        Customer = ls_s1-Customer
+                                      ]-BPCustomerFullName OPTIONAL )
+                Empresa             = lv_empresa
+              ) TO lt_result.
+            ENDLOOP.
+
+          ENDIF.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+    " Total
+
+    DATA(lv_total) = VALUE int8( ).
+
+    lv_total = lines( lt_result ).
+    " Paging
+    IF io_request->is_data_requested( ).
+
+      DATA(lo_paging) = io_request->get_paging( ).
+      DATA(lv_top)    = lo_paging->get_page_size( ).
+      DATA(lv_skip)   = lo_paging->get_offset( ).
+
+      IF lv_top >= 0 AND lv_skip >= 0 AND lt_result IS NOT INITIAL.
+
+        DATA(lv_max_index) = lv_skip + lv_top.
+
+        IF lv_max_index > lv_total.
+          lv_max_index = lv_total.
+        ENDIF.
+
+        IF lv_skip >= lv_total.
+          CLEAR lt_result.
+        ELSE.
+          DATA lt_page LIKE lt_result.
+          LOOP AT lt_result INTO DATA(ls_row) FROM lv_skip + 1 TO lv_max_index.
+            APPEND ls_row TO lt_page.
+          ENDLOOP.
+          lt_result = lt_page.
+        ENDIF.
+
+      ENDIF.
+
+    ENDIF.
+
+    " Response (ÚNICA chamada)
+    IF io_request->is_total_numb_of_rec_requested( ).
+      io_response->set_total_number_of_records( lv_total ).
+    ENDIF.
+
+    IF io_request->is_data_requested( ).
+      io_response->set_data( lt_result ).
+    ENDIF.
+
+  ENDMETHOD.
+ENDCLASS.
