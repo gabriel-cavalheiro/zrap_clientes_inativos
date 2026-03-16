@@ -1,0 +1,189 @@
+CLASS lhc_ClienteInativo DEFINITION INHERITING FROM cl_abap_behavior_handler.
+  PRIVATE SECTION.
+
+    METHODS get_instance_authorizations FOR INSTANCE AUTHORIZATION
+      IMPORTING keys REQUEST requested_authorizations FOR ClienteInativo RESULT result.
+
+    METHODS get_global_authorizations FOR GLOBAL AUTHORIZATION
+      IMPORTING REQUEST requested_authorizations FOR ClienteInativo RESULT result.
+
+    METHODS create FOR MODIFY
+      IMPORTING entities FOR CREATE ClienteInativo.
+
+    METHODS update FOR MODIFY
+      IMPORTING entities FOR UPDATE ClienteInativo.
+
+    METHODS delete FOR MODIFY
+      IMPORTING keys FOR DELETE ClienteInativo.
+
+    METHODS read FOR READ
+      IMPORTING keys FOR READ ClienteInativo RESULT result.
+
+    METHODS lock FOR LOCK
+      IMPORTING keys FOR LOCK ClienteInativo.
+
+    METHODS EnviarParaAssistente FOR MODIFY
+      IMPORTING keys FOR ACTION ClienteInativo~EnviarParaAssistente.
+
+ENDCLASS.
+
+CLASS lhc_ClienteInativo IMPLEMENTATION.
+
+  METHOD get_instance_authorizations.
+  ENDMETHOD.
+
+  METHOD get_global_authorizations.
+  ENDMETHOD.
+
+  METHOD create.
+  ENDMETHOD.
+
+  METHOD update.
+  ENDMETHOD.
+
+  METHOD delete.
+  ENDMETHOD.
+
+  METHOD read.
+  ENDMETHOD.
+
+  METHOD lock.
+  ENDMETHOD.
+
+  METHOD EnviarParaAssistente.
+
+    DATA lt_agenda TYPE TABLE OF ztbis_agenda_ast.
+    DATA(ls_param) = VALUE #( keys[ 1 ]-%param OPTIONAL ).
+
+    IF ls_param IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    " --- Dados do Gestor logado ---
+    DATA(lv_user) = cl_abap_context_info=>get_user_technical_name( ).
+
+    SELECT SINGLE cod_gestor, nome_gestor, empresa
+      FROM ztbis_cad_gest
+      WHERE cod_gestor = @lv_user
+      INTO @DATA(ls_gestor).
+*
+*    " --- Dados do Assistente informado ---
+    SELECT SINGLE cod_assistente, nome_assistente
+      FROM ztbis_cad_gest
+      WHERE cod_assistente = @ls_param-Assistente
+      INTO @DATA(ls_assist).
+*
+*    " --- Processar cada cliente selecionado ---
+    LOOP AT keys INTO DATA(ls_key).
+
+      DATA ls_agenda TYPE ztbis_agenda_ast.
+      CLEAR ls_agenda.
+
+      " Gerar UUID para a chave
+      TRY.
+          ls_agenda-agenda_id = cl_system_uuid=>create_uuid_x16_static( ).
+        CATCH cx_uuid_error.
+          CONTINUE.
+      ENDTRY.
+
+      ls_agenda-client          = sy-mandt.
+      ls_agenda-empresa         = ls_gestor-empresa.
+      ls_agenda-data_contato    = ls_param-DataContato.
+      ls_agenda-assistente      = ls_param-Assistente.
+      ls_agenda-nome_assistente = ls_assist-nome_assistente.
+      ls_agenda-prazo_contato   = ls_param-PrazoContato.
+      ls_agenda-cliente         = ls_key-Customer.
+
+      " --- Dados adicionais do cliente ---
+      SELECT SINGLE BPCustomerFullName,
+                    StreetName,
+                    CityName,
+                    DistrictName,
+                    TelephoneNumber1,
+                    TelephoneNumber2
+        FROM I_Customer
+        WHERE Customer = @ls_key-Customer
+        INTO @DATA(ls_cust).
+
+      IF sy-subrc = 0.
+        ls_agenda-nome_cliente = ls_cust-BPCustomerFullName.
+        ls_agenda-endereco     = ls_cust-StreetName.
+        ls_agenda-municipio    = ls_cust-CityName.
+        ls_agenda-bairro       = ls_cust-DistrictName.
+        ls_agenda-telefone     = ls_cust-TelephoneNumber1.
+        ls_agenda-celular      = ls_cust-TelephoneNumber2.
+      ENDIF.
+
+      " --- Data da última compra ---
+      SELECT CreationDate
+        FROM I_BillingDocument
+        WHERE SoldToParty              = @ls_key-Customer
+          AND SDDocumentCategory       = 'M'
+          AND CancelledBillingDocument = ''
+        ORDER BY CreationDate DESCENDING
+        INTO @DATA(lv_dt_compra)
+        UP TO 1 ROWS.
+      ENDSELECT.
+
+      IF sy-subrc = 0.
+        ls_agenda-dt_ultima_compra = lv_dt_compra.
+      ENDIF.
+
+      " --- Auditoria ---
+      ls_agenda-dt_envio_assistente = cl_abap_context_info=>get_system_date( ).
+      ls_agenda-gestor          = lv_user.
+      ls_agenda-nome_gestor     = ls_gestor-nome_gestor.
+
+      APPEND ls_agenda TO lt_agenda.
+
+    ENDLOOP.
+
+    " --- Gravar na tabela de Agenda ---
+    IF lt_agenda IS NOT INITIAL.
+      INSERT ztbis_agenda_ast FROM TABLE @lt_agenda.
+    ENDIF.
+
+    " Mensagem de sucesso
+    APPEND VALUE #( %tky = keys[ 1 ]-%tky
+                    %msg = new_message_with_text(
+                              severity = if_abap_behv_message=>severity-success
+                              text     = |{ lines( lt_agenda ) } cliente(s) enviado(s) para o assistente| ) )
+           TO reported-clienteinativo.
+
+  ENDMETHOD.
+
+ENDCLASS.
+
+CLASS lsc_ZI_IS_CLIENTES_INATIVOS DEFINITION INHERITING FROM cl_abap_behavior_saver.
+  PROTECTED SECTION.
+
+    METHODS finalize REDEFINITION.
+
+    METHODS check_before_save REDEFINITION.
+
+    METHODS save REDEFINITION.
+
+    METHODS cleanup REDEFINITION.
+
+    METHODS cleanup_finalize REDEFINITION.
+
+ENDCLASS.
+
+CLASS lsc_ZI_IS_CLIENTES_INATIVOS IMPLEMENTATION.
+
+  METHOD finalize.
+  ENDMETHOD.
+
+  METHOD check_before_save.
+  ENDMETHOD.
+
+  METHOD save.
+  ENDMETHOD.
+
+  METHOD cleanup.
+  ENDMETHOD.
+
+  METHOD cleanup_finalize.
+  ENDMETHOD.
+
+ENDCLASS.
