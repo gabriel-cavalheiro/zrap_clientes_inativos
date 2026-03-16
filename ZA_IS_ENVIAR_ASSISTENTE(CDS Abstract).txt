@@ -1,0 +1,15 @@
+@EndUserText.label: 'Abstract - Parametros Action - Enviar para assistente'
+define abstract entity ZA_IS_ENVIAR_ASSISTENTE
+{
+  @EndUserText.label: 'Código do Assistente'
+  @Consumption.valueHelpDefinition: [{ entity: { name:    'ZI_IS_CAD_GESTAO',
+                                                 element: 'CodAssistente' } }]
+  Assistente   : syuname;
+
+  @EndUserText.label: 'Data Desejável para Contato'
+  DataContato  : abap.dats;
+
+  @EndUserText.label: 'Data Prazo para Contato'
+  PrazoContato : abap.dats;
+
+}
